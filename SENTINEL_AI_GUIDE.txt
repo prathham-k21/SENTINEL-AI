@@ -1,0 +1,315 @@
+================================================================================
+SENTINEL AI — AGENTIC APPLICATION INCIDENT INTELLIGENCE PLATFORM
+Complete Project Walkthrough, Navigation Map, and Startup Guide
+================================================================================
+
+1. OVERVIEW
+--------------------------------------------------------------------------------
+Sentinel AI is a local-first, AI-powered application log analysis and incident
+investigation platform for software engineering, DevOps, and SRE teams. It
+combines structured log ingestion, statistical anomaly detection, Retrieval-
+Augmented Generation (RAG), and a LangGraph multi-step investigation workflow
+powered by Ollama.
+
+Key Capabilities:
+- Log Ingestion & Normalization (.log, .txt, .json, .jsonl)
+- Statistical Anomaly Detection (Pandas / NumPy) & Incident Classification
+- Controlled Incident Lifecycle Management (resolve, dismiss, reopen)
+- Knowledge Base & Semantic RAG (.txt, .md, .pdf -> all-MiniLM-L6-v2 -> Qdrant)
+- Agentic Root Cause Investigation (LangGraph + Ollama llama3.2:3b)
+- Investigation Report Export (Markdown and JSON)
+- Deterministic AI Evaluation Framework (3 synthetic incident scenarios)
+- Dark-Mode Enterprise Dashboard (React + TypeScript + Tailwind CSS)
+
+
+2. HOW THE SYSTEM WORKS (END-TO-END FLOW)
+--------------------------------------------------------------------------------
+[1. Upload Logs] --> [2. Parse & Normalize] --> [3. Anomaly Detection] --> [4. Incident Classification]
+                                                                                  |
+[5. Upload Runbooks] --> [6. Chunk + MiniLM Embed] --> [7. Qdrant Index]          |
+                                                              |                   |
+                                                              v                   v
+                                        [8. LangGraph 5-Node AI Investigation + Ollama]
+                                                              |
+                                                              v
+                               [9. Report Review / Export (MD/JSON) & Resolve/Reopen]
+
+Step-by-Step Pipeline:
+
+1) Log Ingestion (POST /api/v1/logs/upload)
+   - Validates extension (.log, .txt, .json, .jsonl), MIME type, and file size.
+   - Generates a safe internal UUID filename and prevents path traversal.
+   - Streams the file in 64 KB chunks to backend/uploads/.
+
+2) Parsing & Normalization (backend/app/detection/parser.py, normalizer.py)
+   - Streams plain-text, JSON, and JSONL lines incrementally without loading
+     entire large files into memory.
+   - Tracks malformed records in skipped_records and parsing_errors rather than
+     discarding them silently.
+   - Normalizes log levels to: DEBUG, INFO, WARNING, ERROR, CRITICAL, UNKNOWN.
+   - Parses timestamps to UTC, extracts service_name and source, and stores
+     remaining structured fields in LogEntry.metadata (PostgreSQL JSONB).
+
+3) Anomaly Detection & Classification (anomaly_detector.py, classifier.py)
+   - StatisticalAnomalyDetector analyzes persisted entries using Pandas/NumPy:
+     a. Sudden spikes in ERROR and CRITICAL logs (1-minute bucket z-score).
+     b. Unusual error frequency by service.
+     c. Repeated identical error templates (masks UUIDs, IPs, numbers).
+     d. Connection timeout and connection pool exhaustion patterns.
+     e. Unusual spikes in overall log volume (with small-dataset guards).
+   - RuleBasedIncidentClassifier groups signals by (source_service, category),
+     scores severity (CRITICAL, HIGH, MEDIUM, LOW), and merges matching open
+     incidents in PostgreSQL to prevent duplicates.
+
+4) Knowledge Base & Semantic RAG (document_processor.py, sentence_transformer.py,
+   qdrant_client.py, retriever.py)
+   - Extracts UTF-8 text from .txt, .md, and .pdf (via pypdf).
+   - Computes SHA-256 content hashes to prevent duplicate ingestion (409).
+   - Splits text into overlapping token windows (500 tokens, 75 overlap).
+   - Lazily loads sentence-transformers/all-MiniLM-L6-v2 on CPU (384 dimensions)
+     and upserts deterministic UUIDv5 points into Qdrant (sentinel_knowledge_base,
+     Cosine distance).
+   - Keeps PostgreSQL metadata and Qdrant vectors consistent on failure/delete.
+
+5) Agentic Investigation (backend/app/ai/agents/investigation_graph.py)
+   Executes a 5-node LangGraph StateGraph:
+   - Node 1 (load_incident_evidence): Loads Incident and linked LogEntry rows.
+   - Node 2 (retrieve_technical_knowledge): Queries Qdrant via SemanticRetriever.
+   - Node 3 (analyze_root_cause): Wraps logs in <UNTRUSTED_LOGS> and runbooks in
+     <UNTRUSTED_RUNBOOKS> (prompt-injection isolation) and invokes Ollama
+     /api/chat (format="json", default model llama3.2:3b).
+   - Node 4 (validate_output): Validates output against InvestigationLLMOutput
+     Pydantic schema and verifies cited entry_id / document_id references exist
+     in loaded data. Allows 1 controlled retry on malformed/invalid citations.
+   - Node 5 (persist_investigation): Persists completed reports or failed
+     diagnostics in PostgreSQL (pending -> running -> completed / failed).
+
+6) Export & Incident Lifecycle
+   - Completed investigations export via GET /api/v1/investigations/{id}/export
+     with ?format=markdown or ?format=json.
+   - Incidents transition via PATCH /resolve, /dismiss, and /reopen while
+     recording status_history and preserving investigation history.
+
+
+3. STEPS TO RUN THE PROJECT
+--------------------------------------------------------------------------------
+
+OPTION A: RUN WITH DOCKER COMPOSE (RECOMMENDED)
+-----------------------------------------------
+Prerequisites:
+- Docker & Docker Compose (Docker Desktop on Windows/macOS, or Docker Engine +
+  Compose plugin on Linux).
+- Make sure Docker Desktop is running before executing commands.
+
+Step 1: Open a terminal in the project root:
+  cd "e:\Gen AI\sentinel-ai"
+
+Step 2: Create local .env files from templates (optional; Compose has defaults):
+  Windows PowerShell:
+    .\scripts\setup.ps1
+  Linux/macOS:
+    ./scripts/setup.sh
+
+Step 3: Build and start all 5 services (postgres, qdrant, ollama, backend, frontend):
+  docker compose up -d --build
+
+Step 4: Pull the Ollama LLM model (required on first setup; not baked into image):
+  docker compose exec ollama ollama pull llama3.2:3b
+  docker compose exec ollama ollama list
+
+  Note: The embedding model (sentence-transformers/all-MiniLM-L6-v2) downloads
+  automatically on CPU on the first Knowledge Base upload/search and is cached
+  in the hf_model_cache Docker volume.
+
+Step 5: Verify all containers are healthy:
+  docker compose ps
+  curl http://localhost:8000/health/live
+  curl http://localhost:8000/health/ready
+  curl http://localhost:8000/api/v1/system/status
+
+Step 6: Open the application in your browser:
+  - Frontend Dashboard : http://localhost:5173
+  - Backend API        : http://localhost:8000
+  - Swagger / OpenAPI  : http://localhost:8000/docs
+  - ReDoc              : http://localhost:8000/redoc
+
+Step 7: Useful management commands:
+  - View logs          : docker compose logs -f
+  - Stop stack         : docker compose down
+  - Stop & wipe volumes: docker compose down -v
+
+
+OPTION B: LOCAL NON-DOCKER DEVELOPMENT
+--------------------------------------
+Backend (requires Python 3.12+ and reachable PostgreSQL / Qdrant / Ollama):
+  cd backend
+  cp .env.example .env
+  python -m venv .venv
+  # Activate venv:
+  #   Windows PowerShell: .venv\Scripts\Activate.ps1
+  #   Linux/macOS: source .venv/bin/activate
+  pip install -r requirements.txt
+  alembic upgrade head
+  uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+
+Frontend (requires Node.js 20+):
+  cd frontend
+  npm install
+  npm run dev
+  (On Windows PowerShell if scripts are restricted: cmd /c npm run dev)
+
+
+4. HOW TO RUN TESTS
+--------------------------------------------------------------------------------
+Backend Tests (39 unit + integration tests):
+  Inside running Docker container:
+    docker compose exec -T backend pytest -v
+  Locally from backend/:
+    python -m pytest -v
+
+Frontend Tests & Production Build (6 Vitest UI tests + TypeScript/Vite build):
+  From frontend/:
+    npm test
+    npm run build
+  (Windows PowerShell alternative: cmd /c npm test; cmd /c npm run build)
+
+
+5. HOW TO NAVIGATE THE WEB UI (http://localhost:5173)
+--------------------------------------------------------------------------------
+Use the left sidebar in this recommended walkthrough order:
+
+1. Dashboard (/)
+   - Displays live KPIs (Uploaded Log Files, Processed Log Entries, Detected
+     Incidents), PostgreSQL/Qdrant/Ollama health and latency, recent incidents,
+     and recent log files.
+
+2. Logs (/logs)
+   - Upload a log file (try data/sample_logs/sample_payment_incident.log).
+   - View the processing summary (parsed entries, skipped records, new/updated
+     incidents) and filter normalized entries by service and log level.
+
+3. Knowledge Base (/knowledge-base)
+   - Upload runbooks (try data/knowledge_base/postgres_connection_pool_runbook.md).
+   - Run semantic searches to inspect similarity scores and matched chunks, or
+     delete documents (removes both PostgreSQL metadata and Qdrant vectors).
+
+4. Incidents (/incidents)
+   - Filter incidents by status or severity (CRITICAL, HIGH, MEDIUM, LOW).
+   - Inspect supporting log samples and anomaly signals.
+   - Resolve, Dismiss, or Reopen incidents with confirmation prompts.
+
+5. Investigations (/investigations)
+   - Select an incident and click "Investigate Incident".
+   - Watch the live elapsed-time indicator during CPU LLM inference.
+   - Review the separated "AI-Generated Analysis (Advisory)" and "Observed
+     Supporting Evidence & Retrieved Knowledge Sources" sections.
+   - Switch between past completed/failed runs in Investigation History.
+   - Click "Export Markdown" or "Export JSON" to download completed reports.
+
+6. Settings (/settings)
+   - Inspect non-secret runtime endpoints and configured LLM/Qdrant settings.
+
+
+6. HOW TO NAVIGATE THE CODEBASE (e:\Gen AI\sentinel-ai)
+--------------------------------------------------------------------------------
+sentinel-ai/
+|-- docker-compose.yml              # 5-service Compose stack & named volumes
+|-- .env.example                    # Root environment configuration template
+|-- README.md                       # Complete project documentation
+|-- SENTINEL_AI_GUIDE.txt           # This walkthrough & startup guide
+|-- scripts/
+|   |-- setup.ps1                   # Windows .env setup script
+|   +-- setup.sh                    # Linux/macOS .env setup script
+|-- data/
+|   |-- sample_logs/
+|   |   +-- sample_payment_incident.log
+|   +-- knowledge_base/
+|       +-- postgres_connection_pool_runbook.md
+|-- docs/
+|   |-- ARCHITECTURE.md             # System architecture & layering
+|   |-- DATABASE_SCHEMA.md          # PostgreSQL tables & Qdrant payload schema
+|   |-- API_DOCUMENTATION.md        # REST API endpoint reference
+|   |-- AI_WORKFLOW.md              # LangGraph workflow & evaluation design
+|   +-- DEVELOPMENT_ROADMAP.md      # Completed M1-M5 & future enhancements
+|-- backend/
+|   |-- Dockerfile                  # Python 3.12-slim + CPU PyTorch image
+|   |-- requirements.txt            # Pinned Python dependencies
+|   |-- alembic.ini                 # Alembic configuration
+|   |-- pyproject.toml              # Pytest pythonpath & testpaths
+|   |-- alembic/versions/
+|   |   +-- 0001_initial_schema.py  # Initial 5-table PostgreSQL DDL migration
+|   |-- app/
+|   |   |-- main.py                 # FastAPI app factory, CORS, lifespan
+|   |   |-- core/                   # config.py, logging.py, exceptions.py, security.py
+|   |   |-- db/                     # base.py, session.py, models/ (5 ORM models)
+|   |   |-- schemas/                # Pydantic v2 schemas (common, log, incident,
+|   |   |                           # investigation, knowledge_base)
+|   |   |-- repositories/           # SQLAlchemy data access (log, incident,
+|   |   |                           # investigation, knowledge)
+|   |   |-- services/               # Business logic (system, log, incident,
+|   |   |                           # knowledge, investigation)
+|   |   |-- detection/              # parser.py, normalizer.py, anomaly_detector.py,
+|   |   |                           # classifier.py
+|   |   |-- ai/
+|   |   |   |-- llm/ollama_client.py
+|   |   |   |-- embeddings/sentence_transformer.py
+|   |   |   |-- rag/                # document_processor.py, qdrant_client.py, retriever.py
+|   |   |   |-- prompts/templates.py
+|   |   |   |-- agents/investigation_graph.py
+|   |   |   +-- evaluation.py       # 3 synthetic scenarios + deterministic checks
+|   |   |-- api/v1/                 # router.py + endpoints/ (health, system, logs,
+|   |   |                           # incidents, knowledge_base, investigations)
+|   |   +-- utils/                  # file_validation.py, timestamps.py
+|   +-- tests/
+|       |-- conftest.py             # Isolated SQLite & TestClient fixtures
+|       |-- unit/                   # Config, security, parsing, anomaly, Ollama/prompts, RAG
+|       +-- integration/            # Health, DB, logs/incidents, KB, investigations,
+|                                   # lifecycle/export, evaluation scenarios
++-- frontend/
+    |-- Dockerfile                  # Node 22 build + Nginx 1.27 runtime
+    |-- nginx.conf                  # SPA fallback routing
+    |-- package.json                # React 19, Vite, Tailwind, Vitest dependencies
+    +-- src/
+        |-- App.tsx                 # React Router routes
+        |-- App.test.tsx            # Frontend Vitest suite (6 tests)
+        |-- services/api.ts         # Axios client & all REST API calls
+        |-- hooks/useSystemStatus.ts
+        |-- types/                  # system.ts, logs.ts, incidents.ts,
+        |                           # knowledgeBase.ts, investigations.ts
+        |-- components/             # common/, layout/, dashboard/
+        +-- pages/                  # Dashboard, Logs, Incidents, KnowledgeBase,
+                                    # Investigations, Settings
+
+
+7. QUICK API REFERENCE
+--------------------------------------------------------------------------------
+Health & System:
+  GET  /health/live
+  GET  /health/ready
+  GET  /api/v1/system/status
+
+Logs:
+  POST /api/v1/logs/upload
+  GET  /api/v1/logs?limit=50&offset=0&status=...
+  GET  /api/v1/logs/{log_file_id}?limit=100&offset=0&log_level=...&service_name=...
+
+Incidents:
+  GET   /api/v1/incidents?limit=50&offset=0&severity=...&status=...&source_service=...
+  GET   /api/v1/incidents/{incident_id}
+  PATCH /api/v1/incidents/{incident_id}/resolve
+  PATCH /api/v1/incidents/{incident_id}/dismiss
+  PATCH /api/v1/incidents/{incident_id}/reopen
+
+Knowledge Base:
+  POST   /api/v1/knowledge-base/upload
+  GET    /api/v1/knowledge-base?limit=50&offset=0
+  GET    /api/v1/knowledge-base/{document_id}
+  DELETE /api/v1/knowledge-base/{document_id}
+  POST   /api/v1/knowledge-base/search
+
+Investigations:
+  POST /api/v1/investigations/{incident_id}/run
+  GET  /api/v1/investigations?limit=50&offset=0&incident_id=...
+  GET  /api/v1/investigations/{investigation_id}
+  GET  /api/v1/investigations/{investigation_id}/export?format=markdown|json
+================================================================================

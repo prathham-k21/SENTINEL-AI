@@ -1,0 +1,12 @@
+2026-12-10 10:00:01 INFO api-gateway Request routing initialized
+2026-12-10 10:00:05 INFO payment-service Payment service started on port 8080
+2026-12-10 10:00:12 INFO auth-service Token validation healthy
+2026-12-10 10:01:01 INFO payment-service Processing checkout order_id=1001
+2026-12-10 10:01:03 ERROR payment-service Database connection timeout after 5000ms
+2026-12-10 10:01:05 WARN payment-service Connection pool exhausted (active=50/50)
+2026-12-10 10:01:07 ERROR payment-service Database connection timeout after 5000ms
+2026-12-10 10:01:09 ERROR payment-service Database connection timeout after 5000ms
+2026-12-10 10:01:12 CRITICAL payment-service Payment worker circuit breaker opened due to DB timeout
+2026-12-10 10:01:15 ERROR payment-service Database connection timeout after 5000ms
+2026-12-10 10:02:01 INFO api-gateway Healthcheck passed
+2026-12-10 10:02:10 INFO auth-service Issued refresh token for user_id=42
